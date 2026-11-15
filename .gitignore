@@ -1,0 +1,102 @@
+# Environment and secrets
+.env
+.env.*
+env
+env.*
+env.example
+env.xample
+*.key
+*.pem
+*.p12
+*.pfx
+*.secret
+secrets/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyd
+*.so
+.Python
+.python-version
+*.egg
+*.egg-info/
+dist/
+build/
+sdist/
+wheels/
+pip-wheel-metadata/
+share/python-wheels/
+.eggs/
+MANIFEST
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Type checkers and test tooling
+.mypy_cache/
+.pyre/
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.tox/
+.nox/
+.cache/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Playwright and browser test output
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
+# Application data and local runtime files
+*.db
+*.sqlite
+*.sqlite3
+*.log
+logs/
+tmp/
+temp/
+data/
+*.pid
+
+# Packaging and tooling
+.pdm.toml
+.pdm-python
+
+# Editors and IDEs
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+*.code-workspace
+*.sublime-project
+*.sublime-workspace
+
+# Operating system files
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# Miscellaneous generated files
+*.swp
+*.swo
+*~
+*.bak
