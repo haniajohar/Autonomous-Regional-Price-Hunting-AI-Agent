@@ -1,7 +1,7 @@
 """
 Price Hunter - Phase 1: single-site prototype (Daraz.pk)
 
-Flow: build search URL (sorted low->high) -> load in real browser ->
+Flow: build search URL (relevance order) -> load in real browser ->
       collect product cards as compact text -> LLM extracts/filters ->
       Python ranks by landed cost -> print top 3.
 
@@ -19,14 +19,14 @@ load_dotenv()
 # ---------- Site configs (add more sites here in Phase 2) ----------
 SITES = {
     "Daraz": {
-        "url": "https://www.daraz.pk/catalog/?q={q}&sort=priceasc",
+        "url": "https://www.daraz.pk/catalog/?q={q}",
         "link_contains": "/products/",
         "base": "https://www.daraz.pk",
     },
 }
 
-MAX_CARDS = 25          # cap tokens sent to the LLM
-CARD_CHARS = 220        # trim each card's text
+MAX_CARDS = 40          # cap tokens sent to the LLM
+CARD_CHARS = 300        # trim each card's text
 
 
 # ---------- Browser layer ----------
@@ -46,7 +46,7 @@ def fetch_cards(site: dict, query: str) -> list[dict]:
         )
         page = ctx.new_page()
         page.goto(url, wait_until="domcontentloaded", timeout=60000)
-        time.sleep(random.uniform(2, 4))
+        time.sleep(random.uniform(3, 5))
 
         # dismiss common pop-ups if present (best-effort)
         for sel in ["button:has-text('Close')", "[aria-label='close']", ".next-dialog-close"]:
@@ -56,20 +56,26 @@ def fetch_cards(site: dict, query: str) -> list[dict]:
                 pass
 
         # scroll to trigger lazy loading
-        for _ in range(4):
+        for _ in range(5):
             page.mouse.wheel(0, 1200)
             time.sleep(random.uniform(0.8, 1.6))
 
+        # For each product link, climb up to the smallest ancestor whose text
+        # contains a price ("Rs. 1,234"), so each card includes title + price.
         cards = page.evaluate(
             """(frag) => {
               const seen = new Set(), out = [];
+              const priceRe = /Rs\\.?\\s?[\\d,]+/i;
               for (const a of document.querySelectorAll(`a[href*="${frag}"]`)) {
                 const href = a.href.split('?')[0];
                 if (seen.has(href)) continue;
-                const card = a.closest('[data-qa-locator="product-item"]')
-                          || a.parentElement?.parentElement || a;
-                const text = (card.innerText || '').replace(/\\s+/g,' ').trim();
-                if (text.length < 15) continue;
+                let card = a;
+                for (let i = 0; i < 7 && card.parentElement; i++) {
+                  if (priceRe.test(card.innerText || '')) break;
+                  card = card.parentElement;
+                }
+                const text = (card.innerText || '').replace(/\\s+/g, ' ').trim();
+                if (!priceRe.test(text)) continue;   // skip tiles with no price
                 seen.add(href);
                 out.push({text, url: href});
               }
@@ -94,7 +100,7 @@ Rules:
 - shipping = delivery fee if stated, 0 if "free delivery", else null.
 - matches_request = false for accessories, replacement parts, keycaps-only,
   covers, or anything that is not the actual product requested.
-- in_stock = false if the card says sold out / unavailable.
+- in_stock = false only if the card clearly says sold out / unavailable.
 Cards:
 {cards}"""
 
@@ -112,12 +118,21 @@ def llm_json(prompt: str):
     else:
         from google import genai
         client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-        # primary model first, then fallbacks (edit names to match your model list)
-        models = [os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),
-                  "gemini-3.8-flash-lite", "gemini-2.5-flash-lite"]
+        # primary model, a known fallback, then any other Flash models this key can use
+        models = [os.getenv("GEMINI_MODEL", "gemini-3.8-flash"), "gemini-3.5-flash-lite"]
+        try:
+            skip = ("image", "tts", "live", "audio", "embedding", "thinking", "vision")
+            for m in client.models.list():
+                n = m.name.replace("models/", "")
+                if "flash" in n and n not in models and not any(x in n for x in skip):
+                    models.append(n)
+        except Exception as e:
+            print(f"  (could not list models: {e})")
+        models = models[:6]
+        print(f"  models to try: {models}")
         raw, last_err = None, None
         for model in models:
-            for attempt in range(4):
+            for attempt in range(3):
                 try:
                     resp = client.models.generate_content(
                         model=model,
@@ -146,12 +161,14 @@ def llm_json(prompt: str):
     if isinstance(data, dict):
         data = next((v for v in data.values() if isinstance(v, list)), [])
     return data
+
+
 # ---------- Ranking ----------
 def rank(items: list[dict], cards: list[dict], store: str, top_n=3) -> list[dict]:
     by_id = {c["id"]: c for c in cards}
     good = []
     for it in items:
-        if not it.get("matches_request") or not it.get("in_stock") or not it.get("price"):
+        if not it.get("matches_request") or not it.get("in_stock", True) or not it.get("price"):
             continue
         ship = it.get("shipping")
         it["landed"] = it["price"] + (ship or 0)
@@ -170,13 +187,27 @@ def main():
         cards = fetch_cards(cfg, query)
         print(f"[{store}] {len(cards)} cards collected, asking LLM ...")
         if not cards:
-            print(f"[{store}] no cards found (blocked or layout changed).")
+            print(f"[{store}] no cards found (blocked, CAPTCHA, or layout changed).")
             continue
+
+        print("\n--- SAMPLE CARDS (what the LLM sees) ---")
+        for c in cards[:4]:
+            print(c["id"], "|", c["text"])
+
         items = llm_json(PROMPT.format(query=query, cards=json.dumps(cards, ensure_ascii=False)))
+
+        print(f"\n--- LLM returned {len(items)} items; first 3: ---")
+        for it in items[:3]:
+            print(it)
+        with open("debug.json", "w", encoding="utf-8") as f:
+            json.dump({"cards": cards, "items": items}, f, ensure_ascii=False, indent=2)
+
         all_results += rank(items, cards, store, top_n=10)
 
     top = sorted(all_results, key=lambda x: x["landed"])[:3]
     print("\n=== Top 3 cheapest ===")
+    if not top:
+        print("No valid results. Open debug.json to see what the LLM returned.")
     for i, r in enumerate(top, 1):
         ship = "shipping unknown" if not r["shipping_known"] else f"+ Rs {r.get('shipping', 0):,.0f} delivery"
         print(f"{i}. {r['title'][:70]}\n   Rs {r['price']:,.0f} {ship} = Rs {r['landed']:,.0f}"
